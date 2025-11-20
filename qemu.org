@@ -1,0 +1,402 @@
+* qemu
+** How to
+*** Copy a qcow2 disk image                                       :copying:
+**** cp
+#+BEGIN_SRC bash
+cp --sparse=always debian.qcow2 debian-pre-upgrade.qcow2
+#+END_SRC
+**** rsync
+***** command
+#+BEGIN_SRC bash
+rsync --archive --sparse --info=progress2 debian.qcow2 debian-pre-upgrade.qcow2
+#+END_SRC
+***** notes
+Usually avoid for qcow2 copying: --inplace Only use if you are doing repeated syncs to the same target to save space; initial copy doesn't need it. It can reduce safety (no temp file) and, on retries while the source changes, can yield inconsistent image. --preallocate This defeats sparsity (fills space with zeros on dest). -z Compression is allowed, but if bandwidth is not a constraint it just burns CPU; sparsity creation still works after decompression, but you gain little because qcow2 already contains plenty of non-zero data. --whole-file (default on local) OK; over network rsync usually uses delta algorithm anyway. -c Forces checksums; slower—size+mtime is normally fine if image is static.
+
+Newer rsync (3.2+): --sparse=WHEN (WHEN can be auto, never, always) --sparse-block-size=N (tunes detection granularity) If you want maximum eagerness (even smaller sequences of zeros turned into holes): rsync -a --sparse=always --sparse-block-size=1M source.qcow2 dest: (Adjust block size; smaller yields more scanning overhead.)
+
+Do NOT rsync a qcow2 that is actively being written by a running VM unless you:
+
+    Shut the VM down first, OR
+    Create a host-level snapshot (LVM/ZFS/Btrfs) of the file and rsync the snapshot, OR
+    Create an external libvirt snapshot (disk-only), rsync the now-stable base, then later blockcommit, OR
+    Accept a crash-consistent copy (like pulling the power plug inside the guest).
+
+Typical safe workflow (libvirt example): virsh snapshot-create-as --domain vm1 snap-ext --disk-only --atomic --quiesce
+*** Create                                                       :creation:
+**** virtual disk image                             :disks:images:virtual:
+#+BEGIN_EXAMPLE
+qemu-img create -f qcow2 debian-arm64.qcow2 30G
+#+END_EXAMPLE
+
+This will create in the current directory a disk image named "debian-arm64.qcow2"
+*** Install qemu
+**** [[https://christitus.com/vm-setup-in-linux][Setup qemu in debian linux]]
+This is guide on setting up QEMU in Debian Linux.
+***** Check Virtualization Extension
+Run this command to make sure you've enabled virtualization in on your computer. It should be above 0
+
+titus@debian:~$  egrep -c '(vmx|svm)' /proc/cpuinfo
+12
+
+If the output is zero then go to bios settings and enable VT-x (Virtualization Technology Extension) for Intel processor and AMD-V for AMD processor.
+***** Install QEMU and Virtual Machine Manager
+titus@debian:~$ sudo apt install qemu-kvm libvirt-clients libvirt-daemon-system bridge-utils virtinst libvirt-daemon virt-manager -y
+***** Verify that Libvirtd service is started
+titus@debian:~$ sudo systemctl status libvirtd.service
+***** Start Default Network for Networking
+VIRSH is a command to directly interact with our VMs from terminal. We use it to list networks, vm-status and various other tools when we need to make tweaks.
+Here is how we start the default and make it auto-start after reboot.
+
+titus@debian:~$ sudo virsh net-start default
+Network default started
+titus@debian:~$ sudo virsh net-autostart default
+Network default marked as autostarted
+***** Check status with:
+titus@debian:~$ sudo virsh net-list --all
+ Name      State      Autostart   Persistent
+----------------------------------------------
+ default   active       yes          yes
+
+Add User to libvirt to Allow Access to VMs
+
+titus@debian:~$ sudo adduser titus libvirt
+titus@debian:~$ sudo adduser titus libvirt-qemu
+***** Reboot and you are Finished!
+**** [[https://www.reddit.com/r/voidlinux/comments/ghwvv5/guide_how_to_setup_qemukvm_emulation_on_void_linux/][How to setup QEMU/KVM emulation on void linux]]
+***** Intro
+So yesterday i set out to run a VM of windows on my void install as i would eventually need windows for work when i eventually go back to work. I have a custom compiled kernel and could not find all of the information in 1 place. It took me at least 12 hours to gather all the information i needed to get a working qemu system. So lets get started!
+***** First, install dbus, qemu, libvirtd, and virt-manager..
+xbps-install dbus qemu libvirtd virt-manager
+***** Next if you don't have them, install bridge-utils and iptables2..
+xbps-install bridge-utils iptables2
+***** Then link and enable the services..
+ln -s /etc/sv/dbus /var/service
+ln -s /etc/sv/libvirtd /var/service
+ln -s /etc/sv/virtlockd /var/service
+ln -s /etc/sv/virtlogd /var/service
+***** Now if you're using a vanilla, void provided kernel you can probably just reboot and be fine,
+***** but if you're a sadist like me, go ahead and re-compile your kernel with 2 additional changes..
+find the KVM Emulation module and press "y" then find the 802.1x Ethernet bridge module and give that a "y" as well.. now save your config and recompile, install the modules and kernel then change the System.map and vmlinuz to match your kernel version number, run grub-mkconfig, cross your fingers and reboot.
+***** I hope this saves someone all the time and headaches i went through figuring this all out.
+***** Edit:
+fixed typo. Also, after you boot into your new kernel, dont forget to run "dracut -f" to rebuild the initramfs and run grub-mkconfig again just for good measure.
+***** Edit 2:
+I was made aware by u/Duncaen that "sv enable" is not an sv function. My mistake, i have seen it used somewhere in some documentation and it just stuck in my head. once the symlinks are created no further action is needed to start the service.
+*** Forward a port
+
+  qemu-system-i386 -net nic,model=rtl8139 -net user,hostfwd=tcp:127.0.0.1:51024-:51024 debian-hurd-*.img
+
+*** Share disks
+**** In the virt-manager GUI
+***** View -> Details
+***** Click on "Memory"
+****** Make sure "Enable shared memory" is checked
+****** Click "Apply"
+***** Click on "Add Hardware" on the bottom left of the virt-manager GUI
+***** Select "Filesystem"
+***** Make sure the "Driver" is set to "virtiofs"
+***** Change the "Source Path" is set to the path on the host OS you want to share
+***** Set the target path to anything *without* a leading slash
+**** In the Linux guest
+***** mkdir /mnt/qemu-shared
+where "/mnt/qemu-shared" is where on the guest you want to mount the shared filesystem
+***** sudo mount -t virtiofs qemu-shared /mnt/qemu-shared
+                       ^^^^^^^^^^^
+                           /
+                        whatever you named the Filesystem in virt-manager above
+*** Snapshot
+**** Backup
+***** Distribute extracted snapshot
+#+BEGIN_SRC bash
+qemu-img convert -O qcow2 -l snapshot=after-updates debian.qcow2 exported-after-updates.qcow2
+#+END_SRC
+***** Off-host transfer
+****** command
+#+BEGIN_SRC bash
+rsync --archive --compress --sparse --info=progress2 debian.qcow2 backup-host:/backups/vms/
+#+END_SRC
+****** [[*notes][notes]]
+***** [[*Copy a qcow2 disk image][Copy a qcow2 disk image]]
+**** Boot
+***** Boot experiment [[*B. External (overlay) snapshot (backing chain)][overlay]] (with tuned options)
+#+BEGIN_SRC bash
+qemu-system-x86_64 -enable-kvm -m 4096 -drive file=debian-exp1.qcow2,if=virtio,cache=none,aio=threads
+#+END_SRC
+***** Boot reverted [[*A. Internal qcow2 snapshot][internal snapshot]]
+#+BEGIN_SRC bash
+qemu-system-x86_64 -m 4096 -drive file=debian.qcow2,if=virtio
+#+END_SRC
+***** Boot with [[*B. External (overlay) snapshot (backing chain)][overlay]]
+#+BEGIN_SRC bash
+qemu-system-x86_64 -m 4096 -drive file=debian-overlay1.qcow2,if=virtio
+#+END_SRC
+**** Branch
+***** Create parallel [[*B. External (overlay) snapshot (backing chain)][overlay]] branches
+#+BEGIN_SRC bash
+qemu-img create -f qcow2 -b debian.qcow2 -F qcow2 branchA.qcow2
+qemu-img create -f qcow2 -b debian.qcow2 -F qcow2 branchB.qcow2
+#+END_SRC
+***** Remove a branch
+#+BEGIN_SRC bash
+rm branchB.qcow2
+#+END_SRC
+**** Branch (Advanced Extraction)
+***** Extract branch starting point ([[*Revert][revert]] then [[*B. External (overlay) snapshot (backing chain)][overlay]])
+#+BEGIN_SRC bash
+qemu-img snapshot -a 001-base-install debian.qcow2
+qemu-img create -f qcow2 -b debian.qcow2 -F qcow2 branchC.qcow2
+#+END_SRC
+**** Commit
+***** Commit successful experiment
+#+BEGIN_SRC bash
+shutdown now
+qemu-img commit debian-exp1.qcow2
+#+END_SRC
+***** Merge [[*B. External (overlay) snapshot (backing chain)][overlay]] changes into base
+#+BEGIN_SRC bash
+qemu-img commit debian-overlay1.qcow2
+#+END_SRC
+**** Compact
+***** Convert/compact image
+#+BEGIN_SRC bash
+qemu-img convert -O qcow2 debian.qcow2 debian-compact.qcow2
+mv debian-compact.qcow2 debian.qcow2
+#+END_SRC
+***** Prune and compact cycle
+#+BEGIN_SRC bash
+qemu-img snapshot -d 002-security-updates debian.qcow2
+qemu-img convert -O qcow2 debian.qcow2 debian-compact.qcow2 && mv debian-compact.qcow2 debian.qcow2
+#+END_SRC
+**** Create
+***** Experiment [[*B. External (overlay) snapshot (backing chain)][overlay]] from protected base
+#+BEGIN_SRC bash
+cp --reflink=auto debian.qcow2 debian-base.qcow2
+chmod 444 debian-base.qcow2
+qemu-img create -f qcow2 -b debian-base.qcow2 -F qcow2 debian-exp1.qcow2
+#+END_SRC
+***** External [[*B. External (overlay) snapshot (backing chain)][overlay]]
+#+BEGIN_SRC bash
+qemu-img create -f qcow2 -b debian.qcow2 -F qcow2 debian-overlay1.qcow2
+#+END_SRC
+***** [[*C. File-system / storage-layer snapshot][Filesystem snapshots]]
+#+BEGIN_SRC bash
+lvcreate -s -n debian-snap /dev/vg/debian
+zfs snapshot pool/vm/debian@pre-upgrade
+btrfs subvolume snapshot /path/to/vms /path/to/vms-snap
+#+END_SRC
+***** [[*A. Internal qcow2 snapshot][Internal snapshot (offline)]]
+#+BEGIN_SRC bash
+qemu-img snapshot -c pre-upgrade debian.qcow2
+#+END_SRC
+***** [[*10. Live (RAM + Device) vs Disk-Only Concepts][Live snapshot (RAM + device state)]]
+#+BEGIN_SRC bash
+(qemu) savevm checkpoint1
+#+END_SRC
+***** Multiple [[*A. Internal qcow2 snapshot][internal snapshots]] (sequence)
+#+BEGIN_SRC bash
+qemu-img snapshot -c base-install debian.qcow2
+qemu-img snapshot -c after-updates debian.qcow2
+qemu-img snapshot -c before-app-upgrade debian.qcow2
+#+END_SRC
+***** Reflink copy (XFS/Btrfs)
+#+BEGIN_SRC bash
+cp --reflink=auto debian.qcow2 debian-pre-upgrade.qcow2
+#+END_SRC
+**** Delete
+***** [[*A. Internal qcow2 snapshot][Internal snapshot]]
+#+BEGIN_SRC bash
+qemu-img snapshot -d after-updates debian.qcow2
+#+END_SRC
+***** Prune obsolete snapshot (naming example)
+#+BEGIN_SRC bash
+qemu-img snapshot -d before-app-upgrade debian.qcow2
+#+END_SRC
+***** Remove branch [[*B. External (overlay) snapshot (backing chain)][overlay]]
+#+BEGIN_SRC bash
+rm branchB.qcow2
+#+END_SRC
+***** Remove experiment [[*B. External (overlay) snapshot (backing chain)][overlay]]
+#+BEGIN_SRC bash
+rm debian-exp1.qcow2
+#+END_SRC
+**** Extract
+***** Convert specific [[*A. Internal qcow2 snapshot][internal snapshot]] (if supported)
+#+BEGIN_SRC bash
+qemu-img convert -O qcow2 -l snapshot=after-updates debian.qcow2 extracted-after-updates.qcow2
+#+END_SRC
+***** Fallback ([[*Revert][revert]] then [[*Copy a qcow2 disk image][copy]])
+#+BEGIN_SRC bash
+qemu-img snapshot -a after-updates debian.qcow2
+cp --sparse=always debian.qcow2 extracted-after-updates.qcow2
+#+END_SRC
+**** List
+***** [[*A. Internal qcow2 snapshot][Internal snapshots]]
+#+BEGIN_SRC bash
+qemu-img snapshot -l debian.qcow2
+#+END_SRC
+***** [[*10. Live (RAM + Device) vs Disk-Only Concepts][Live snapshots]]
+#+BEGIN_SRC bash
+(qemu) info snapshots
+#+END_SRC
+**** Name
+***** Adopt naming conventions (example sequence)
+#+BEGIN_SRC bash
+qemu-img snapshot -c 001-base-install debian.qcow2
+qemu-img snapshot -c 010-before-major-upgrade debian.qcow2
+qemu-img snapshot -c 011-post-upgrade debian.qcow2
+#+END_SRC
+***** Document experimental paths (example)
+#+BEGIN_SRC bash
+qemu-img snapshot -c expA-instrumented debian.qcow2
+qemu-img snapshot -c expB-new-kernel debian.qcow2
+#+END_SRC
+***** List snapshots periodically
+#+BEGIN_SRC bash
+qemu-img snapshot -l debian.qcow2
+#+END_SRC
+**** Rebase
+***** Rebase overlay onto new base
+#+BEGIN_SRC bash
+qemu-img rebase -b new-base.qcow2 debian-overlay1.qcow2
+#+END_SRC
+**** Revert
+***** Arbitrary snapshot jumps
+#+BEGIN_SRC bash
+qemu-img snapshot -a base-install debian.qcow2
+qemu-img snapshot -a after-updates debian.qcow2
+#+END_SRC
+***** Discard [[*B. External (overlay) snapshot (backing chain)][overlay]] (revert to base by removing)
+#+BEGIN_SRC bash
+rm debian-overlay1.qcow2
+#+END_SRC
+***** [[*A. Internal qcow2 snapshot][Internal snapshot]]
+#+BEGIN_SRC bash
+qemu-img snapshot -a pre-upgrade debian.qcow2
+#+END_SRC
+***** Load [[*10. Live (RAM + Device) vs Disk-Only Concepts][live snapshot]] at startup
+#+BEGIN_SRC bash
+qemu-system-x86_64 -drive file=debian.qcow2 -loadvm checkpoint1
+#+END_SRC
+***** Load [[*10. Live (RAM + Device) vs Disk-Only Concepts][live snapshot]] via monitor
+#+BEGIN_SRC bash
+(qemu) loadvm checkpoint1
+#+END_SRC
+***** Revert using plain copy
+#+BEGIN_SRC bash
+mv debian.qcow2 debian-current.bak
+mv debian-pre-upgrade.qcow2 debian.qcow2
+#+END_SRC
+**** Verify
+***** Check qcow2 integrity
+#+BEGIN_SRC bash
+qemu-img check debian.qcow2
+#+END_SRC
+***** Inspect [[*B. External (overlay) snapshot (backing chain)][overlay]] backing chain
+#+BEGIN_SRC bash
+qemu-img info debian-overlay1.qcow2
+#+END_SRC
+***** Monitor disk size / metadata
+#+BEGIN_SRC bash
+qemu-img info debian.qcow2
+#+END_SRC
+*** Starting with kernel module speedup
+
+First, make sure the kqemu module is loaded:
+
+  modprobe kqemu major=0
+
+The above should already be done automatically for you (check with lsmod).
+
+Then, to boot qemu from a flash drive do:
+
+  chown sgoldgab /dev/sdb
+  qemu -kernel-kqemu -m 200 /dev/sdb
+
+*** Start serial terminal you can telnet to
+
+  qemu-system-i386 -net nic,model=rtl8139 -net user -serial telnet:127.0.0.1:4444,server debian-hurd-*.img
+
+or (old syntax):
+
+  qemu -serial telnet:127.0.0.1:4444,server -kernel-kqemu -m 200 /dev/sdb
+
+*** Troubleshooting
+**** If kqemu fails to compile
+
+Try taking out the -ftracer option from the CFLAGS in /etc/make.conf
+
+** snapshots
+*** 1. Terminology and Snapshot Types
+**** A. Internal qcow2 snapshot
+***** Stored inside the same qcow2 file.
+***** Created offline with qemu-img snapshot -c or online with QMP savevm.
+***** Revert offline with qemu-img snapshot -a or online with -loadvm (if system snapshot).
+***** Adds metadata overhead; too many internal snapshots can bloat and fragment the file.
+***** [[*6. Branching Limitations (\[\[*A. Internal qcow2 snapshot\]\[Internal Snapshots\]\])][Branching Limitations]]
+**** B. External (overlay) snapshot (backing chain)
+***** You "freeze" the current base image by making it read-only and create a new qcow2 that uses it as a backing file.
+***** Revert = stop using the overlay; just discard it.
+***** Lets you branch (multiple overlays from same base).
+***** Base image must not be modified while overlays exist.
+**** C. File-system / storage-layer snapshot
+***** LVM, ZFS, Btrfs, XFS reflinks: snapshot the file instantly.
+***** No qcow2 internals needed.
+**** D. Plain copy (or reflink copy)
+***** Just copy (cp) the qcow2. With reflink it is space-efficient.
+*** 2. Preconditions (Conceptual)
+**** Ensure the guest was cleanly shut down for fastest, journal-free boots (unclean shutdown still works; journal replays).
+**** Confirm image format is qcow2 before applying qcow2-specific operations.
+**** Keep an initial safety duplicate before experimenting extensively with snapshots.
+*** 3. Multiple Internal Snapshots: Behavior Overview
+**** Multiple internal snapshots can coexist in one qcow2 file.
+**** Each snapshot is an independent point-in-time mapping of disk blocks (not a linear chain you must traverse).
+**** Reverting to any snapshot does not delete or corrupt the others.
+**** Writes after a revert allocate new clusters (copy-on-write) preserving older snapshots.
+**** Deleting a snapshot only frees clusters uniquely referenced by it.
+**** Excessive snapshots increase space usage and fragmentation over time.
+*** 4. Effects of Reverting
+**** Only active (current) state pointer changes to the chosen snapshot's metadata.
+**** Other snapshots' metadata and referenced clusters remain intact.
+**** Subsequent modifications grow disk usage because old clusters stay pinned.
+*** 5. Space and Fragmentation Considerations
+**** Each snapshot pins historical clusters; divergent writes expand physical size.
+**** Fragmentation may degrade I/O performance.
+**** Periodic pruning plus image conversion/compaction mitigates bloat.
+*** 6. Branching Limitations ([[*A. Internal qcow2 snapshot][Internal Snapshots]])
+**** Internal snapshots do not model branches or timelines.
+**** Reverting then creating a new snapshot conceptually forks history without labeling divergence.
+**** Naming discipline is required to track experimental paths.
+*** 7. When to Prefer External [[*B. External (overlay) snapshot (backing chain)][Overlays]]
+**** Need concurrent divergent branches without inflating a single qcow2.
+**** Want simple discard of an experiment by removing a file.
+**** Desire clearer separation of timelines.
+*** 8. Performance and Practical Limits
+**** Technically many snapshots are possible; operationally dozens may already impact manageability.
+**** Metadata growth and fragmentation increase lookup overhead.
+**** Monitoring actual vs virtual size helps anticipate storage pressure.
+*** 9. Integrity and Safety Concepts
+**** Refcounts guarantee snapshot isolation until deletion.
+**** Moving or renaming base images breaks [[*B. External (overlay) snapshot (backing chain)][overlay]] relative paths (use stable paths).
+**** [[*A. Internal qcow2 snapshot][Internal snapshot]] presence complicates later compression if RAM/device state (savevm) blobs exist.
+*** 10. Live (RAM + Device) vs Disk-Only Concepts
+**** Offline qemu-img snapshots capture disk only—portable and simple.
+**** Live savevm includes RAM/device state—faster restoration but more brittle across QEMU versions/machine changes.
+*** 11. Naming and Retention Strategy Concepts
+**** Use numeric prefixes (001-, 002-) for chronological clarity.
+**** Encode intent (before-upgrade, post-upgrade, exp-A).
+**** Periodically prune to reclaim space and minimize fragmentation.
+*** 12. Extracting / Distributing States (Conceptual)
+**** To distribute a single state: extract or revert then copy/convert for a clean standalone image.
+**** External overlays allow distributing only changed layers but require base image consistency.
+*** 13. Snapshot vs Backup
+**** Snapshots are not backups: they reside on same failure domain unless exported.
+**** Off-host/off-site copies required for true resilience.
+*** 14. Direct Answers (Summary)
+**** Multiple [[*A. Internal qcow2 snapshot][internal snapshots]] can be made: yes—practical limits center on manageability and space.
+**** Any arbitrary snapshot can be activated (reverted to) without affecting the rest: yes—others remain intact; only new writes after revert increase divergence.
+*** 15. Final Guidance
+**** Use internal snapshots for linear safety checkpoints.
+**** Use external overlays for parallel experimentation.
+**** Prune and compact to control size/performance.
+**** Maintain off-host backups irrespective of snapshot strategy.
